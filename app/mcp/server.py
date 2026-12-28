@@ -39,7 +39,9 @@ Integración LM Dermatológica <-> HiMed. Flujo obligatorio para agendar:
 1. validate_patient(patient_id): si existe, devuelve verificationSessionId.
 2. Pide al paciente su NOMBRE COMPLETO (no reveles el nombre registrado) y llama verify_patient.
    Guarda patientVerificationToken; no lo muestres en la conversación.
-3. list_locations -> list_specialties -> list_professionals -> list_modalities -> list_appointment_types.
+3. get_booking_catalog(): devuelve sedes, especialidades, profesionales, modalidades y
+   tipos de cita en una sola llamada (usa sus IDs para el resto del flujo). Si necesitas
+   refrescar solo una parte puedes usar list_locations/list_specialties/etc.
 4. check_availability con fechas YYYY-MM-DD (rango máximo 2 meses).
 5. El paciente elige un horario. Llama request_appointment_confirmation y lee el resumen
    al paciente; solicita confirmación explícita.
@@ -212,6 +214,32 @@ def create_mcp_server(container: Container) -> MCPServer:
             prof = _check_id(professional_id, "professionalId")
             items = container.catalogs.appointment_types(prof)
             return {"appointmentTypes": items, "count": len(items)}, "Tipos de cita consultados correctamente."
+        return _run(rid, action)
+
+    @server.tool(
+        name="get_booking_catalog",
+        description=(
+            "Catálogo completo de agendamiento en una sola llamada: sedes, especialidades, "
+            "profesionales, modalidades y tipos de cita con IDs padre. Filtros opcionales."
+        ),
+    )
+    def get_booking_catalog(
+        location_id: str | None = None,
+        specialty_id: str | None = None,
+        professional_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            loc = _check_id(location_id, "locationId") if location_id else None
+            spec = _check_id(specialty_id, "specialtyId") if specialty_id else None
+            prof = _check_id(professional_id, "professionalId") if professional_id else None
+            data = container.catalogs.booking_catalog(
+                location_id=loc,
+                specialty_id=spec,
+                professional_id=prof,
+                request_id=rid,
+            )
+            return data, "Catálogo de agendamiento consultado correctamente."
         return _run(rid, action)
 
     # --- Disponibilidad ---

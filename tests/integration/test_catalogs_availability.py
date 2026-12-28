@@ -1,4 +1,106 @@
+from app.integrations.himed.types import HiMedOperationFailed
 from tests.conftest import FUTURE_DATE, FUTURE_DATE_2, SLOT_1
+
+
+def test_booking_catalog_returns_all_levels_in_one_call(harness):
+    response = harness.client.get("/api/v1/booking/catalog", headers=harness.headers)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["counts"] == {
+        "locations": 2,
+        "specialties": 2,
+        "professionals": 2,
+        "modalities": 3,
+        "appointmentTypes": 3,
+    }
+    assert data["warnings"] == []
+    assert {loc["locationId"] for loc in data["locations"]} == {"1", "2"}
+    assert {(s["specialtyId"], s["locationId"]) for s in data["specialties"]} == {
+        ("101", "1"),
+        ("102", "2"),
+    }
+    assert {(p["professionalId"], p["locationId"], p["specialtyId"]) for p in data["professionals"]} == {
+        ("2000000001", "1", "101"),
+        ("2000000002", "2", "102"),
+    }
+    assert {(m["modalityId"], m["locationId"], m["professionalId"]) for m in data["modalities"]} == {
+        ("1", "1", "2000000001"),
+        ("2", "1", "2000000001"),
+        ("1", "2", "2000000002"),
+    }
+    assert {(t["appointmentTypeId"], t["professionalId"]) for t in data["appointmentTypes"]} == {
+        ("1", "2000000001"),
+        ("2", "2000000001"),
+        ("1", "2000000002"),
+    }
+    assert all("name" in item for item in data["locations"])
+    assert all("name" in item for item in data["specialties"])
+    assert all("name" in item for item in data["modalities"])
+    # Llamadas internas deduplicadas por profesional/sede
+    assert harness.himed.call_names().count("listarSedes") == 1
+    assert harness.himed.call_names().count("listarEspecialidades") == 2
+    assert harness.himed.call_names().count("listarUsuarios") == 2
+    assert harness.himed.call_names().count("listarModalidades") == 2
+    assert harness.himed.call_names().count("listarTiposCitas") == 2
+
+
+def test_booking_catalog_optional_filters(harness):
+    response = harness.client.get(
+        "/api/v1/booking/catalog",
+        params={"locationId": "1", "professionalId": "2000000001"},
+        headers=harness.headers,
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["counts"] == {
+        "locations": 1,
+        "specialties": 1,
+        "professionals": 1,
+        "modalities": 2,
+        "appointmentTypes": 2,
+    }
+    assert data["locations"][0]["locationId"] == "1"
+    assert data["professionals"][0]["professionalId"] == "2000000001"
+    assert all(m["professionalId"] == "2000000001" for m in data["modalities"])
+    assert all(t["professionalId"] == "2000000001" for t in data["appointmentTypes"])
+
+    bad = harness.client.get(
+        "/api/v1/booking/catalog", params={"locationId": "bad id!"}, headers=harness.headers
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"]["code"] == "INVALID_REQUEST"
+
+
+def test_booking_catalog_maps_core_himed_errors(harness):
+    harness.himed.catalogs_behavior = "timeout"
+    response = harness.client.get("/api/v1/booking/catalog", headers=harness.headers)
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "HIMED_TIMEOUT"
+
+    harness.himed.catalogs_behavior = "auth_error"
+    response = harness.client.get("/api/v1/booking/catalog", headers=harness.headers)
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "HIMED_AUTH_ERROR"
+
+
+def test_booking_catalog_branch_business_error_is_warning(harness):
+    original = harness.himed.listar_modalidades
+
+    def fail_for_second(professional_id: str, location_id: str):
+        if str(professional_id) == "2000000002":
+            raise HiMedOperationFailed("No se encontró una configuración de autoagendamiento.")
+        return original(professional_id, location_id)
+
+    harness.himed.listar_modalidades = fail_for_second
+    response = harness.client.get("/api/v1/booking/catalog", headers=harness.headers)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["counts"]["professionals"] == 2
+    assert data["counts"]["modalities"] == 2  # solo las del profesional 1
+    assert data["counts"]["appointmentTypes"] == 3
+    assert len(data["warnings"]) == 1
+    assert data["warnings"][0]["scope"] == "modalities"
+    assert data["warnings"][0]["professionalId"] == "2000000002"
 
 
 def test_catalog_endpoints(harness):

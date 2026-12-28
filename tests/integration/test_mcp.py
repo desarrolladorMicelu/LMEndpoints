@@ -20,6 +20,7 @@ EXPECTED_TOOLS = {
     "list_professionals",
     "list_modalities",
     "list_appointment_types",
+    "get_booking_catalog",
     "check_availability",
     "request_appointment_confirmation",
     "create_appointment",
@@ -66,6 +67,20 @@ def test_mcp_full_booking_flow(harness):
     )
     assert verify["success"] is True
     patient_token = verify["data"]["patientVerificationToken"]
+
+    catalog = call_tool(server, "get_booking_catalog")
+    assert catalog["success"] is True
+    assert catalog["data"]["counts"] == {
+        "locations": 2,
+        "specialties": 2,
+        "professionals": 2,
+        "modalities": 3,
+        "appointmentTypes": 3,
+    }
+    filtered_catalog = call_tool(
+        server, "get_booking_catalog", {"location_id": "1", "professional_id": "2000000001"}
+    )
+    assert filtered_catalog["data"]["counts"]["professionals"] == 1
 
     locations = call_tool(server, "list_locations")
     assert locations["data"]["count"] == 2

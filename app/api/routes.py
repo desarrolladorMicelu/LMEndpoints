@@ -274,6 +274,40 @@ def list_appointment_types(
     )
 
 
+@router.get(
+    "/booking/catalog",
+    summary="Catálogo completo de agendamiento en una sola llamada",
+    description=(
+        "Devuelve sedes, especialidades, profesionales, modalidades y tipos de cita "
+        "en listas planas con IDs padre para reducir las acciones API Call en GHL. "
+        "Filtros opcionales: locationId, specialtyId, professionalId."
+    ),
+)
+def booking_catalog(
+    request: Request,
+    request_id: RequestId,
+    location_id: Annotated[
+        str | None,
+        Query(alias="locationId", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:\-]+$"),
+    ] = None,
+    specialty_id: Annotated[
+        str | None,
+        Query(alias="specialtyId", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:\-]+$"),
+    ] = None,
+    professional_id: Annotated[
+        str | None,
+        Query(alias="professionalId", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:\-]+$"),
+    ] = None,
+) -> dict[str, Any]:
+    data = get_container(request).catalogs.booking_catalog(
+        location_id=location_id,
+        specialty_id=specialty_id,
+        professional_id=professional_id,
+        request_id=request_id,
+    )
+    return ok(request, data, "Catálogo de agendamiento consultado correctamente.")
+
+
 # --- Disponibilidad ---
 
 @router.post(
