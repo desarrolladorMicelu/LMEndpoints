@@ -1,0 +1,41 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lm_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lm_password}
+      POSTGRES_DB: ${POSTGRES_DB:-lm_dermatologica}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lm_user} -d ${POSTGRES_DB:-lm_dermatologica}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Por defecto el contenedor corre en producción. Para demo local con mock:
+      #   APP_ENV=development docker compose up --build
+      NODE_ENV: ${APP_ENV:-production}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-lm_user}:${POSTGRES_PASSWORD:-lm_password}@db:5432/${POSTGRES_DB:-lm_dermatologica}
+      PORT: 3000
+    ports:
+      - "${PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  pgdata:

@@ -1,0 +1,618 @@
+"""Servidor MCP (Model Context Protocol) que expone las mismas operaciones del backend.
+
+Transportes:
+- stdio: `python -m app.mcp.server` (proceso local confiable)
+- HTTP streamable: montado en `/mcp` del mismo servicio FastAPI (protegido con X-API-Key)
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from pydantic import ValidationError
+
+from app.api.schemas import (
+    CancelAppointmentRequest,
+    CancelConfirmationRequest,
+    CreateAppointmentRequest,
+    CreateConfirmationRequest,
+    ListAppointmentsRequest,
+    ReconcileRescheduleRequest,
+    RescheduleAppointmentRequest,
+    RescheduleConfirmationRequest,
+    ValidatePatientRequest,
+    VerifyPatientRequest,
+)
+from app.container import Container
+from app.core.errors import AppError, error_payload, invalid_request
+from app.core.logging import get_logger
+
+logger = get_logger("mcp")
+
+ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:\-]{1,64}$")
+
+INSTRUCTIONS = """
+Integración LM Dermatológica <-> HiMed. Flujo obligatorio para agendar:
+1. validate_patient(patient_id): si existe, devuelve verificationSessionId.
+2. Pide al paciente su NOMBRE COMPLETO (no reveles el nombre registrado) y llama verify_patient.
+   Guarda patientVerificationToken; no lo muestres en la conversación.
+3. list_locations -> list_specialties -> list_professionals -> list_modalities -> list_appointment_types.
+4. check_availability con fechas YYYY-MM-DD (rango máximo 2 meses).
+5. El paciente elige un horario. Llama request_appointment_confirmation y lee el resumen
+   al paciente; solicita confirmación explícita.
+6. Solo tras confirmación explícita llama create_appointment con confirmationToken.
+7. Informa éxito únicamente si la respuesta tiene success=true.
+Consultar citas: list_appointments. Cancelar: request_cancellation_confirmation -> cancel_appointment.
+Reagendar: request_reschedule_confirmation -> reschedule_appointment.
+Si recibes handoffRequired=true, PATIENT_VERIFICATION_REQUIRED, OPERATION_STATUS_UNKNOWN o
+RESCHEDULE_PARTIALLY_COMPLETED, NO afirmes que la operación se completó: transfiere a atención humana.
+Nunca inventes horarios ni confirmes citas sin idCita devuelto por HiMed.
+""".strip()
+
+
+def _validate(model_cls: type, **kwargs: Any) -> Any:
+    try:
+        return model_cls(**kwargs)
+    except ValidationError as exc:
+        fields = []
+        for err in exc.errors():
+            loc = ".".join(str(part) for part in err.get("loc", []))
+            fields.append({"field": loc, "message": err.get("msg", "inválido")})
+        raise AppError(
+            "INVALID_REQUEST",
+            "Parámetros inválidos.",
+            422,
+            details={"fields": fields},
+        ) from exc
+
+
+def _check_id(value: str, name: str) -> str:
+    if not isinstance(value, str) or not ID_PATTERN.match(value.strip()):
+        raise invalid_request(f"Parámetro {name} inválido.")
+    return value.strip()
+
+
+def _run(request_id: str, fn) -> dict[str, Any]:
+    try:
+        data, message = fn()
+        return {
+            "success": True,
+            "data": data,
+            "message": message,
+            "requestId": request_id,
+        }
+    except AppError as exc:
+        payload = error_payload(
+            exc.code,
+            exc.message,
+            details=exc.details,
+            data=exc.data,
+            handoff_required=exc.handoff_required,
+        )
+        payload["requestId"] = request_id
+        return payload
+    except Exception:  # noqa: BLE001
+        logger.exception("mcp_tool_unexpected_error", requestId=request_id)
+        payload = error_payload(
+            "INTERNAL_ERROR", "Error interno procesando la operación."
+        )
+        payload["requestId"] = request_id
+        return payload
+
+
+def create_mcp_server(container: Container) -> MCPServer:
+    server = MCPServer(
+        name="lm-dermatologica-integration",
+        instructions=INSTRUCTIONS,
+        version="1.0.0",
+    )
+
+    # --- Pacientes ---
+
+    @server.tool(
+        name="validate_patient",
+        description=(
+            "Valida si el paciente existe en HiMed (existePaciente) e inicia la verificación "
+            "de identidad. Devuelve verificationSessionId. No consulta citas."
+        ),
+    )
+    def validate_patient(patient_id: str, ghl_contact_id: str | None = None) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                ValidatePatientRequest, patientId=patient_id, ghlContactId=ghl_contact_id
+            )
+            with container.new_session() as session:
+                data = container.verification.validate_patient(
+                    session,
+                    patient_id=payload.patientId,
+                    ghl_contact_id=payload.ghlContactId,
+                    request_id=rid,
+                )
+            return data, "Paciente localizado. Se requiere verificar su identidad antes de continuar."
+        return _run(rid, action)
+
+    @server.tool(
+        name="verify_patient",
+        description=(
+            "Verifica la identidad del paciente con su nombre completo registrado. "
+            "Si coincide, devuelve patientVerificationToken."
+        ),
+    )
+    def verify_patient(
+        verification_session_id: str,
+        full_name: str,
+        ghl_contact_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                VerifyPatientRequest,
+                verificationSessionId=verification_session_id,
+                fullName=full_name,
+                ghlContactId=ghl_contact_id,
+            )
+            with container.new_session() as session:
+                data = container.verification.verify_patient(
+                    session,
+                    verification_session_id=payload.verificationSessionId,
+                    full_name=payload.fullName,
+                    ghl_contact_id=payload.ghlContactId,
+                    request_id=rid,
+                )
+            return data, "Identidad del paciente verificada correctamente."
+        return _run(rid, action)
+
+    # --- Catálogos ---
+
+    @server.tool(name="list_locations", description="Lista las sedes con autoagendamiento en HiMed.")
+    def list_locations() -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            items = container.catalogs.locations()
+            return {"locations": items, "count": len(items)}, "Sedes consultadas correctamente."
+        return _run(rid, action)
+
+    @server.tool(name="list_specialties", description="Lista especialidades de una sede (idSede de HiMed).")
+    def list_specialties(location_id: str) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            loc = _check_id(location_id, "locationId")
+            items = container.catalogs.specialties(loc)
+            return {"specialties": items, "count": len(items)}, "Especialidades consultadas correctamente."
+        return _run(rid, action)
+
+    @server.tool(name="list_professionals", description="Lista profesionales de una sede y especialidad.")
+    def list_professionals(location_id: str, specialty_id: str) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            loc = _check_id(location_id, "locationId")
+            spec = _check_id(specialty_id, "specialtyId")
+            items = container.catalogs.professionals(loc, spec)
+            return {"professionals": items, "count": len(items)}, "Profesionales consultados correctamente."
+        return _run(rid, action)
+
+    @server.tool(name="list_modalities", description="Lista modalidades de atención para un profesional y sede.")
+    def list_modalities(professional_id: str, location_id: str) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            prof = _check_id(professional_id, "professionalId")
+            loc = _check_id(location_id, "locationId")
+            items = container.catalogs.modalities(prof, loc)
+            return {"modalities": items, "count": len(items)}, "Modalidades consultadas correctamente."
+        return _run(rid, action)
+
+    @server.tool(name="list_appointment_types", description="Lista tipos de cita disponibles para un profesional.")
+    def list_appointment_types(professional_id: str) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            prof = _check_id(professional_id, "professionalId")
+            items = container.catalogs.appointment_types(prof)
+            return {"appointmentTypes": items, "count": len(items)}, "Tipos de cita consultados correctamente."
+        return _run(rid, action)
+
+    # --- Disponibilidad ---
+
+    @server.tool(
+        name="check_availability",
+        description=(
+            "Consulta disponibilidad REAL en HiMed. Fechas YYYY-MM-DD. Rango máximo 2 meses. "
+            "No inventes horarios: usa únicamente los slots devueltos."
+        ),
+    )
+    def check_availability(
+        professional_id: str, location_id: str, start_date: str, end_date: str
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            prof = _check_id(professional_id, "professionalId")
+            loc = _check_id(location_id, "locationId")
+            data = container.availability.check_availability(
+                professional_id=prof,
+                location_id=loc,
+                start_date=start_date,
+                end_date=end_date,
+                request_id=rid,
+            )
+            return data, "Disponibilidad consultada correctamente."
+        return _run(rid, action)
+
+    # --- Confirmaciones y citas ---
+
+    @server.tool(
+        name="request_appointment_confirmation",
+        description=(
+            "Valida token del paciente y disponibilidad, y emite confirmationToken para agendar. "
+            "Después lee el resumen al paciente y pide confirmación explícita."
+        ),
+    )
+    def request_appointment_confirmation(
+        patient_id: str,
+        patient_verification_token: str,
+        location_id: str,
+        professional_id: str,
+        modality_id: str,
+        date: str,
+        start_time: str,
+        appointment_type_id: str | None = None,
+        ghl_contact_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                CreateConfirmationRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                locationId=location_id,
+                professionalId=professional_id,
+                modalityId=modality_id,
+                appointmentTypeId=appointment_type_id,
+                date=date,
+                startTime=start_time,
+                ghlContactId=ghl_contact_id,
+            )
+            with container.new_session() as session:
+                data = container.confirmations.create_appointment_confirmation(
+                    session,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    ghl_contact_id=payload.ghlContactId,
+                    location_id=payload.locationId,
+                    professional_id=payload.professionalId,
+                    modality_id=payload.modalityId,
+                    appointment_type_id=payload.appointmentTypeId,
+                    date=payload.date,
+                    start_time=payload.startTime,
+                    request_id=rid,
+                )
+            return data, "Confirme con el paciente antes de ejecutar el agendamiento."
+        return _run(rid, action)
+
+    @server.tool(
+        name="create_appointment",
+        description=(
+            "Crea la cita real en HiMed (CrearCita) consumiendo confirmationToken. "
+            "Solo llamar tras confirmación explícita del paciente. Idempotente."
+        ),
+    )
+    def create_appointment(
+        patient_id: str,
+        patient_verification_token: str,
+        confirmation_token: str,
+        location_id: str,
+        professional_id: str,
+        modality_id: str,
+        date: str,
+        start_time: str,
+        appointment_type_id: str | None = None,
+        ghl_contact_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                CreateAppointmentRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                confirmationToken=confirmation_token,
+                locationId=location_id,
+                professionalId=professional_id,
+                modalityId=modality_id,
+                appointmentTypeId=appointment_type_id,
+                date=date,
+                startTime=start_time,
+                ghlContactId=ghl_contact_id,
+                idempotencyKey=idempotency_key,
+            )
+            with container.new_session() as session:
+                return container.appointments.create_appointment(
+                    session,
+                    request_id=rid,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    confirmation_token=payload.confirmationToken,
+                    location_id=payload.locationId,
+                    professional_id=payload.professionalId,
+                    modality_id=payload.modalityId,
+                    appointment_type_id=payload.appointmentTypeId,
+                    date=payload.date,
+                    start_time=payload.startTime,
+                    ghl_contact_id=payload.ghlContactId,
+                    idempotency_key=payload.idempotencyKey,
+                )
+        return _run(rid, action)
+
+    @server.tool(
+        name="list_appointments",
+        description="Lista las citas activas del paciente autenticado (puede tener varias).",
+    )
+    def list_appointments(
+        patient_id: str,
+        patient_verification_token: str,
+        ghl_contact_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                ListAppointmentsRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                ghlContactId=ghl_contact_id,
+            )
+            with container.new_session() as session:
+                return container.appointments.list_appointments(
+                    session,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    ghl_contact_id=payload.ghlContactId,
+                    request_id=rid,
+                )
+        return _run(rid, action)
+
+    @server.tool(
+        name="request_cancellation_confirmation",
+        description=(
+            "Verifica que la cita pertenezca al paciente y emite confirmationToken para cancelar. "
+            "Luego pide confirmación explícita antes de cancel_appointment."
+        ),
+    )
+    def request_cancellation_confirmation(
+        patient_id: str,
+        patient_verification_token: str,
+        appointment_id: str,
+        ghl_contact_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                CancelConfirmationRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                appointmentId=appointment_id,
+                ghlContactId=ghl_contact_id,
+            )
+            with container.new_session() as session:
+                data = container.confirmations.create_cancel_confirmation(
+                    session,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    ghl_contact_id=payload.ghlContactId,
+                    appointment_id=payload.appointmentId,
+                    request_id=rid,
+                )
+            return data, "Confirme con el paciente antes de ejecutar la cancelación."
+        return _run(rid, action)
+
+    @server.tool(
+        name="cancel_appointment",
+        description=(
+            "Cancela la cita en HiMed consumiendo confirmationToken. "
+            "Solo llamar tras confirmación explícita. Verifica success=true de HiMed."
+        ),
+    )
+    def cancel_appointment(
+        patient_id: str,
+        patient_verification_token: str,
+        confirmation_token: str,
+        appointment_id: str,
+        ghl_contact_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                CancelAppointmentRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                confirmationToken=confirmation_token,
+                appointmentId=appointment_id,
+                ghlContactId=ghl_contact_id,
+                idempotencyKey=idempotency_key,
+            )
+            with container.new_session() as session:
+                return container.appointments.cancel_appointment(
+                    session,
+                    request_id=rid,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    confirmation_token=payload.confirmationToken,
+                    appointment_id=payload.appointmentId,
+                    ghl_contact_id=payload.ghlContactId,
+                    idempotency_key=payload.idempotencyKey,
+                )
+        return _run(rid, action)
+
+    @server.tool(
+        name="request_reschedule_confirmation",
+        description=(
+            "Verifica titularidad de la cita anterior y disponibilidad del nuevo horario, "
+            "y emite confirmationToken para reagendar. Luego pide confirmación explícita."
+        ),
+    )
+    def request_reschedule_confirmation(
+        patient_id: str,
+        patient_verification_token: str,
+        appointment_id: str,
+        location_id: str,
+        professional_id: str,
+        modality_id: str,
+        date: str,
+        start_time: str,
+        appointment_type_id: str | None = None,
+        ghl_contact_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                RescheduleConfirmationRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                appointmentId=appointment_id,
+                locationId=location_id,
+                professionalId=professional_id,
+                modalityId=modality_id,
+                appointmentTypeId=appointment_type_id,
+                date=date,
+                startTime=start_time,
+                ghlContactId=ghl_contact_id,
+            )
+            with container.new_session() as session:
+                data = container.confirmations.create_reschedule_confirmation(
+                    session,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    ghl_contact_id=payload.ghlContactId,
+                    appointment_id=payload.appointmentId,
+                    location_id=payload.locationId,
+                    professional_id=payload.professionalId,
+                    modality_id=payload.modalityId,
+                    appointment_type_id=payload.appointmentTypeId,
+                    date=payload.date,
+                    start_time=payload.startTime,
+                    request_id=rid,
+                )
+            return data, "Confirme con el paciente antes de ejecutar el reagendamiento."
+        return _run(rid, action)
+
+    @server.tool(
+        name="reschedule_appointment",
+        description=(
+            "Reagenda creando nueva cita y cancelando la anterior en HiMed. "
+            "Si devuelve RESCHEDULE_PARTIALLY_COMPLETED, NO informar éxito al paciente."
+        ),
+    )
+    def reschedule_appointment(
+        patient_id: str,
+        patient_verification_token: str,
+        confirmation_token: str,
+        appointment_id: str,
+        location_id: str,
+        professional_id: str,
+        modality_id: str,
+        date: str,
+        start_time: str,
+        appointment_type_id: str | None = None,
+        ghl_contact_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                RescheduleAppointmentRequest,
+                patientId=patient_id,
+                patientVerificationToken=patient_verification_token,
+                confirmationToken=confirmation_token,
+                appointmentId=appointment_id,
+                locationId=location_id,
+                professionalId=professional_id,
+                modalityId=modality_id,
+                appointmentTypeId=appointment_type_id,
+                date=date,
+                startTime=start_time,
+                ghlContactId=ghl_contact_id,
+                idempotencyKey=idempotency_key,
+            )
+            with container.new_session() as session:
+                return container.appointments.reschedule_appointment(
+                    session,
+                    request_id=rid,
+                    patient_id=payload.patientId,
+                    patient_verification_token=payload.patientVerificationToken,
+                    confirmation_token=payload.confirmationToken,
+                    appointment_id=payload.appointmentId,
+                    location_id=payload.locationId,
+                    professional_id=payload.professionalId,
+                    modality_id=payload.modalityId,
+                    appointment_type_id=payload.appointmentTypeId,
+                    date=payload.date,
+                    start_time=payload.startTime,
+                    ghl_contact_id=payload.ghlContactId,
+                    idempotency_key=payload.idempotencyKey,
+                )
+        return _run(rid, action)
+
+    @server.tool(
+        name="reconcile_reschedule",
+        description=(
+            "Reconcilia un reagendamiento parcial o interrumpido consultando HiMed. "
+            "Requiere patient_id para verificar titularidad."
+        ),
+    )
+    def reconcile_reschedule(reschedule_operation_id: str, patient_id: str) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            payload = _validate(
+                ReconcileRescheduleRequest, patientId=patient_id
+            )
+            with container.new_session() as session:
+                return container.appointments.reconcile_reschedule(
+                    session,
+                    reschedule_operation_id=reschedule_operation_id,
+                    patient_id=payload.patientId,
+                    request_id=rid,
+                )
+        return _run(rid, action)
+
+    @server.tool(
+        name="get_operation_status",
+        description="Consulta el estado persistido de una operación por operationId o requestId.",
+    )
+    def get_operation_status(operation_id: str) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            with container.new_session() as session:
+                return container.appointments.get_operation_status(
+                    session, request_id_or_operation_id=operation_id
+                )
+        return _run(rid, action)
+
+    @server.tool(
+        name="retry_pending_ghl_sync",
+        description=(
+            "Reintenta únicamente actualizaciones pendientes de campos personalizados en GHL. "
+            "Nunca repite creación/cancelación de citas en HiMed."
+        ),
+    )
+    def retry_pending_ghl_sync(pending_sync_id: str | None = None) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        def action():
+            with container.new_session() as session:
+                data = container.sync.retry_pending(
+                    session, pending_sync_id=pending_sync_id, request_id=rid
+                )
+            return data, "Reintento de sincronización procesado."
+        return _run(rid, action)
+
+    return server
+
+
+__all__ = ["create_mcp_server", "INSTRUCTIONS"]
+
+
+if __name__ == "__main__":
+    from app.mcp.__main__ import main
+
+    main()
