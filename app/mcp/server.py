@@ -39,14 +39,16 @@ Integración LM Dermatológica <-> HiMed. Flujo obligatorio para agendar:
 1. validate_patient(patient_id): si existe, devuelve verificationSessionId.
 2. Pide al paciente su NOMBRE COMPLETO (no reveles el nombre registrado) y llama verify_patient.
    Guarda patientVerificationToken; no lo muestres en la conversación.
-3. get_booking_catalog(): devuelve sedes, especialidades, profesionales, modalidades y
-   tipos de cita en una sola llamada (usa sus IDs para el resto del flujo). Si necesitas
-   refrescar solo una parte puedes usar list_locations/list_specialties/etc.
-4. check_availability con fechas YYYY-MM-DD (rango máximo 2 meses).
-5. El paciente elige un horario. Llama request_appointment_confirmation y lee el resumen
-   al paciente; solicita confirmación explícita.
-6. Solo tras confirmación explícita llama create_appointment con confirmationToken.
-7. Informa éxito únicamente si la respuesta tiene success=true.
+3. check_availability: si el backend tiene perfil fijo de agendamiento configurado, llama
+   sin professional_id/location_id y sin fechas (usa el perfil configurado y los próximos
+   14 días). Si el perfil no está configurado, obtén los IDs con get_booking_catalog y
+   envíalos; las fechas van en YYYY-MM-DD (rango máximo 2 meses).
+4. El paciente elige un horario. Llama request_appointment_confirmation con date y start_time
+   (y los IDs solo si el perfil no está configurado). Lee el resumen al paciente y solicita
+   confirmación explícita.
+5. Solo tras confirmación explícita llama create_appointment con confirmationToken (y los
+   mismos IDs solo si el perfil no está configurado).
+6. Informa éxito únicamente si la respuesta tiene success=true.
 Consultar citas: list_appointments. Cancelar: request_cancellation_confirmation -> cancel_appointment.
 Reagendar: request_reschedule_confirmation -> reschedule_appointment.
 Si recibes handoffRequired=true, PATIENT_VERIFICATION_REQUIRED, OPERATION_STATUS_UNKNOWN o
@@ -229,10 +231,19 @@ def create_mcp_server(container: Container) -> MCPServer:
         professional_id: str | None = None,
     ) -> dict[str, Any]:
         rid = str(uuid.uuid4())
+        logger.info(
+            "mcp_get_booking_catalog_args",
+            requestId=rid,
+            locationId=(str(location_id)[:100] if location_id is not None else None),
+            specialtyId=(str(specialty_id)[:100] if specialty_id is not None else None),
+            professionalId=(str(professional_id)[:100] if professional_id is not None else None),
+        )
         def action():
-            loc = _check_id(location_id, "locationId") if location_id else None
-            spec = _check_id(specialty_id, "specialtyId") if specialty_id else None
-            prof = _check_id(professional_id, "professionalId") if professional_id else None
+            # Los filtros se aceptan por ID o por nombre (sin distinción de acentos);
+            # si no coinciden se devuelve el catálogo completo con warning.
+            loc = str(location_id).strip() if location_id not in (None, "") else None
+            spec = str(specialty_id).strip() if specialty_id not in (None, "") else None
+            prof = str(professional_id).strip() if professional_id not in (None, "") else None
             data = container.catalogs.booking_catalog(
                 location_id=loc,
                 specialty_id=spec,
@@ -247,22 +258,27 @@ def create_mcp_server(container: Container) -> MCPServer:
     @server.tool(
         name="check_availability",
         description=(
-            "Consulta disponibilidad REAL en HiMed. Fechas YYYY-MM-DD. Rango máximo 2 meses. "
+            "Consulta disponibilidad REAL en HiMed. Si el backend tiene perfil fijo de "
+            "agendamiento, puedes llamarla sin professional_id/location_id y sin fechas "
+            "(usa los próximos 14 días). Fechas YYYY-MM-DD, rango máximo 2 meses. "
             "No inventes horarios: usa únicamente los slots devueltos."
         ),
     )
     def check_availability(
-        professional_id: str, location_id: str, start_date: str, end_date: str
+        professional_id: str | None = None,
+        location_id: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> dict[str, Any]:
         rid = str(uuid.uuid4())
         def action():
-            prof = _check_id(professional_id, "professionalId")
-            loc = _check_id(location_id, "locationId")
+            prof = _check_id(professional_id, "professionalId") if professional_id else None
+            loc = _check_id(location_id, "locationId") if location_id else None
             data = container.availability.check_availability(
                 professional_id=prof,
                 location_id=loc,
-                start_date=start_date,
-                end_date=end_date,
+                start_date=start_date or None,
+                end_date=end_date or None,
                 request_id=rid,
             )
             return data, "Disponibilidad consultada correctamente."
@@ -280,11 +296,11 @@ def create_mcp_server(container: Container) -> MCPServer:
     def request_appointment_confirmation(
         patient_id: str,
         patient_verification_token: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
         date: str,
         start_time: str,
+        location_id: str | None = None,
+        professional_id: str | None = None,
+        modality_id: str | None = None,
         appointment_type_id: str | None = None,
         ghl_contact_id: str | None = None,
     ) -> dict[str, Any]:
@@ -330,11 +346,11 @@ def create_mcp_server(container: Container) -> MCPServer:
         patient_id: str,
         patient_verification_token: str,
         confirmation_token: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
         date: str,
         start_time: str,
+        location_id: str | None = None,
+        professional_id: str | None = None,
+        modality_id: str | None = None,
         appointment_type_id: str | None = None,
         ghl_contact_id: str | None = None,
         idempotency_key: str | None = None,
@@ -484,11 +500,11 @@ def create_mcp_server(container: Container) -> MCPServer:
         patient_id: str,
         patient_verification_token: str,
         appointment_id: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
         date: str,
         start_time: str,
+        location_id: str | None = None,
+        professional_id: str | None = None,
+        modality_id: str | None = None,
         appointment_type_id: str | None = None,
         ghl_contact_id: str | None = None,
     ) -> dict[str, Any]:
@@ -537,11 +553,11 @@ def create_mcp_server(container: Container) -> MCPServer:
         patient_verification_token: str,
         confirmation_token: str,
         appointment_id: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
         date: str,
         start_time: str,
+        location_id: str | None = None,
+        professional_id: str | None = None,
+        modality_id: str | None = None,
         appointment_type_id: str | None = None,
         ghl_contact_id: str | None = None,
         idempotency_key: str | None = None,

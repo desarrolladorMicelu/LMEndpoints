@@ -71,6 +71,56 @@ def test_booking_catalog_optional_filters(harness):
     assert bad.json()["error"]["code"] == "INVALID_REQUEST"
 
 
+def test_booking_catalog_filter_accepts_name_and_falls_back_if_no_match(harness):
+    # Filtro por nombre (sin acentos) de la sede "Sede Ficticia Uno"
+    by_name = harness.client.get(
+        "/api/v1/booking/catalog",
+        params={"locationId": "Uno"},
+        headers=harness.headers,
+    )
+    assert by_name.status_code == 200, by_name.text
+    data = by_name.json()["data"]
+    assert data["counts"] == {
+        "locations": 1,
+        "specialties": 1,
+        "professionals": 1,
+        "modalities": 2,
+        "appointmentTypes": 2,
+    }
+    assert data["locations"][0]["locationId"] == "1"
+
+    # Filtro por nombre de especialidad sin acento
+    by_specialty = harness.client.get(
+        "/api/v1/booking/catalog",
+        params={"specialtyId": "estetica"},
+        headers=harness.headers,
+    )
+    assert by_specialty.status_code == 200, by_specialty.text
+    data = by_specialty.json()["data"]
+    assert data["counts"]["specialties"] == 1
+    assert data["specialties"][0]["specialtyId"] == "102"
+
+    # Un filtro que no coincide no deja el catálogo vacío: lo devuelve completo con warning
+    fallback = harness.client.get(
+        "/api/v1/booking/catalog",
+        params={"locationId": "NOEXISTE"},
+        headers=harness.headers,
+    )
+    assert fallback.status_code == 200, fallback.text
+    body = fallback.json()["data"]
+    assert body["counts"] == {
+        "locations": 2,
+        "specialties": 2,
+        "professionals": 2,
+        "modalities": 3,
+        "appointmentTypes": 3,
+    }
+    assert any(
+        w.get("scope") == "filter" and w.get("filter") == "locationId"
+        for w in body["warnings"]
+    )
+
+
 def test_booking_catalog_maps_core_himed_errors(harness):
     harness.himed.catalogs_behavior = "timeout"
     response = harness.client.get("/api/v1/booking/catalog", headers=harness.headers)

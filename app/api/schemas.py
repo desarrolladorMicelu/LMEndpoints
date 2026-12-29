@@ -88,18 +88,18 @@ class VerifyPatientRequest(StrictModel):
 
 
 class AvailabilityRequest(StrictModel):
-    professionalId: ResourceId
-    locationId: ResourceId
-    startDate: DateStr
-    endDate: DateStr
+    professionalId: ResourceId | None = None
+    locationId: ResourceId | None = None
+    startDate: DateStr | None = None
+    endDate: DateStr | None = None
 
 
 class CreateConfirmationRequest(StrictModel):
     patientId: PatientId
     patientVerificationToken: OpaqueToken
-    locationId: ResourceId
-    professionalId: ResourceId
-    modalityId: ResourceId
+    locationId: ResourceId | None = None
+    professionalId: ResourceId | None = None
+    modalityId: ResourceId | None = None
     appointmentTypeId: ResourceId | None = None
     date: DateStr
     startTime: TimeStr
@@ -117,9 +117,9 @@ class RescheduleConfirmationRequest(StrictModel):
     patientId: PatientId
     patientVerificationToken: OpaqueToken
     appointmentId: AppointmentId
-    locationId: ResourceId
-    professionalId: ResourceId
-    modalityId: ResourceId
+    locationId: ResourceId | None = None
+    professionalId: ResourceId | None = None
+    modalityId: ResourceId | None = None
     appointmentTypeId: ResourceId | None = None
     date: DateStr
     startTime: TimeStr

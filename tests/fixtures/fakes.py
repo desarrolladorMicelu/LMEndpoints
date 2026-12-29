@@ -286,6 +286,8 @@ class FakeHiMedClient:
                 "professional": "Dra. Ficticia Dermatóloga",
                 "specialty": "Dermatología",
                 "modality": "Presencial",
+                "modality_id": str(payload.modality_id),
+                "appointment_type_id": payload.appointment_type_id,
                 "status_code": 1,
                 "active": True,
             }

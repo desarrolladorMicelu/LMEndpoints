@@ -35,7 +35,7 @@ def make_live_settings(**overrides):
         "mcp_enabled": False,
     }
     values.update(overrides)
-    return Settings(**values)
+    return Settings(_env_file=None, **values)
 
 
 def make_client(settings, handler):

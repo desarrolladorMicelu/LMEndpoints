@@ -32,6 +32,7 @@ from app.core.security import (
 from app.db.models import ConfirmationSession
 from app.integrations.himed.types import HiMedClientProtocol
 from app.services.availability import AvailabilityService
+from app.services.booking_profile import resolve_booking_selection
 from app.services.errors import map_himed_exception
 from app.services.verification import VerificationService
 
@@ -193,9 +194,9 @@ class ConfirmationService:
         patient_id: str,
         patient_verification_token: str,
         ghl_contact_id: str | None,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
+        location_id: str | None,
+        professional_id: str | None,
+        modality_id: str | None,
         appointment_type_id: str | None,
         date: str,
         start_time: str,
@@ -207,26 +208,41 @@ class ConfirmationService:
             token=patient_verification_token,
             ghl_contact_id=ghl_contact_id,
         )
+        selection = resolve_booking_selection(
+            self.settings,
+            location_id=location_id,
+            professional_id=professional_id,
+            modality_id=modality_id,
+            appointment_type_id=appointment_type_id,
+        )
+        resolved_location = str(selection["locationId"])
+        resolved_professional = str(selection["professionalId"])
+        resolved_modality = str(selection["modalityId"])
+        resolved_type = selection["appointmentTypeId"]
         self._validate_slot_datetime(date, start_time)
         self.availability.ensure_slot_available(
-            professional_id=professional_id,
-            location_id=location_id,
+            professional_id=resolved_professional,
+            location_id=resolved_location,
             appointment_date=date,
             start_time=start_time,
             request_id=request_id,
         )
         details = create_payload_details(
-            location_id=location_id,
-            professional_id=professional_id,
-            modality_id=modality_id,
-            appointment_type_id=appointment_type_id,
+            location_id=resolved_location,
+            professional_id=resolved_professional,
+            modality_id=resolved_modality,
+            appointment_type_id=resolved_type,
             date=date,
             start_time=start_time,
         )
         summary = (
-            f"Agendar cita el {date} a las {start_time} en la sede {location_id} "
-            f"con el profesional {professional_id}, modalidad {modality_id}"
-            + (f", tipo de cita {appointment_type_id}" if appointment_type_id else "")
+            f"Agendar cita el {date} a las {start_time} en la sede {selection['locationLabel']} "
+            f"con el profesional {selection['professionalLabel']}, modalidad {selection['modalityLabel']}"
+            + (
+                f", tipo de cita {selection['appointmentTypeLabel']}"
+                if resolved_type
+                else ""
+            )
             + "."
         )
         data = self._issue(
@@ -282,9 +298,9 @@ class ConfirmationService:
         patient_verification_token: str,
         ghl_contact_id: str | None,
         appointment_id: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
+        location_id: str | None,
+        professional_id: str | None,
+        modality_id: str | None,
         appointment_type_id: str | None,
         date: str,
         start_time: str,
@@ -297,27 +313,43 @@ class ConfirmationService:
             ghl_contact_id=ghl_contact_id,
         )
         self._get_owned_appointment(patient_id, appointment_id)
+        selection = resolve_booking_selection(
+            self.settings,
+            location_id=location_id,
+            professional_id=professional_id,
+            modality_id=modality_id,
+            appointment_type_id=appointment_type_id,
+        )
+        resolved_location = str(selection["locationId"])
+        resolved_professional = str(selection["professionalId"])
+        resolved_modality = str(selection["modalityId"])
+        resolved_type = selection["appointmentTypeId"]
         self._validate_slot_datetime(date, start_time)
         self.availability.ensure_slot_available(
-            professional_id=professional_id,
-            location_id=location_id,
+            professional_id=resolved_professional,
+            location_id=resolved_location,
             appointment_date=date,
             start_time=start_time,
             request_id=request_id,
         )
         details = reschedule_payload_details(
             appointment_id=appointment_id,
-            location_id=location_id,
-            professional_id=professional_id,
-            modality_id=modality_id,
-            appointment_type_id=appointment_type_id,
+            location_id=resolved_location,
+            professional_id=resolved_professional,
+            modality_id=resolved_modality,
+            appointment_type_id=resolved_type,
             date=date,
             start_time=start_time,
         )
         summary = (
             f"Reagendar la cita {appointment_id} al {date} a las {start_time} en la sede "
-            f"{location_id} con el profesional {professional_id}, modalidad {modality_id}"
-            + (f", tipo de cita {appointment_type_id}" if appointment_type_id else "")
+            f"{selection['locationLabel']} con el profesional {selection['professionalLabel']}, "
+            f"modalidad {selection['modalityLabel']}"
+            + (
+                f", tipo de cita {selection['appointmentTypeLabel']}"
+                if resolved_type
+                else ""
+            )
             + "."
         )
         data = self._issue(

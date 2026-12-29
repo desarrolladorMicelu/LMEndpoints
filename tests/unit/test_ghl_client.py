@@ -9,6 +9,7 @@ from app.integrations.ghl.client import GhlAuthError, GhlError, GhlHttpClient
 
 def make_settings():
     return Settings(
+        _env_file=None,
         node_env="test",
         himed_mode="mock",
         integration_api_key="test-api-key-0123456789abcdef",

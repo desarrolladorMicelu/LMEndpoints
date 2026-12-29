@@ -173,6 +173,7 @@ def _create_fastapi_app(container: Container) -> FastAPI:
             himedEnvironment=settings.himed_env,
             himedMode="mock" if container.himed_is_mock else "live",
             ghlSyncEnabled=settings.ghl_sync_enabled,
+            bookingProfileEnabled=settings.booking_profile_enabled,
         )
         try:
             yield

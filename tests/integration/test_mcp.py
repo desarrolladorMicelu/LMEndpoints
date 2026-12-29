@@ -81,6 +81,19 @@ def test_mcp_full_booking_flow(harness):
         server, "get_booking_catalog", {"location_id": "1", "professional_id": "2000000001"}
     )
     assert filtered_catalog["data"]["counts"]["professionals"] == 1
+    # Filtro por nombre (como podría enviarlo el agente) y filtro inválido con fallback
+    name_catalog = call_tool(
+        server, "get_booking_catalog", {"location_id": "Sede Ficticia Dos"}
+    )
+    assert name_catalog["success"] is True
+    assert name_catalog["data"]["counts"]["locations"] == 1
+    assert name_catalog["data"]["locations"][0]["locationId"] == "2"
+    bogus_catalog = call_tool(
+        server, "get_booking_catalog", {"location_id": "{{locationId}}"}
+    )
+    assert bogus_catalog["success"] is True
+    assert bogus_catalog["data"]["counts"]["locations"] == 2
+    assert bogus_catalog["data"]["warnings"]
 
     locations = call_tool(server, "list_locations")
     assert locations["data"]["count"] == 2

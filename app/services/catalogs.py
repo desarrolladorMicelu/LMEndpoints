@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 from app.core.config import Settings
@@ -10,6 +11,30 @@ from app.integrations.himed.types import HiMedClientProtocol, HiMedOperationFail
 from app.services.errors import map_himed_exception
 
 logger = get_logger("services.catalogs")
+
+
+def _normalize_match(value: Any) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    ascii_text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in ascii_text.lower())
+    return " ".join(cleaned.split())
+
+
+def _matches_filter(raw_filter: str, identifier: str, name: str | None) -> bool:
+    needle = _normalize_match(raw_filter)
+    if not needle:
+        return True
+    if _normalize_match(identifier) == needle:
+        return True
+    if name and needle in _normalize_match(name):
+        return True
+    return False
+
+
+def _log_filter(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return str(value)[:100]
 
 
 class CatalogService:
@@ -88,24 +113,175 @@ class CatalogService:
     ) -> dict[str, Any]:
         """Catálogo completo de agendamiento en una sola llamada para GHL.
 
-        Consulta HiMed internamente y devuelve listas planas con IDs padre para
-        que el asistente pueda encadenar selección -> disponibilidad -> cita sin
-        configurar 5 acciones API Call separadas.
+        Consulta HiMed internamente y devuelve listas planas con IDs padre.
+        Los filtros opcionales aceptan ID o nombre (sin distinguir acentos).
+        Si un filtro no coincide con ninguna opción se registra una advertencia
+        y se devuelve el catálogo sin aplicar ese filtro, para evitar que un
+        agente/LLM deje el resultado vacío por enviar un nombre o valor inválido.
 
         Los errores de autenticación/conectividad/tiempo se propagan. Un
-        `HiMedOperationFailed` en una rama (p. ej. profesional sin modalidades
-        configuradas) se registra en `warnings` y no bloquea el resto.
+        HiMedOperationFailed en una rama (p. ej. profesional sin modalidades
+        configuradas) se registra en warnings y no bloquea el resto.
         """
         warnings: list[dict[str, Any]] = []
+        filters = {
+            "locationId": _log_filter(location_id),
+            "specialtyId": _log_filter(specialty_id),
+            "professionalId": _log_filter(professional_id),
+        }
+        logger.info("booking_catalog_requested", requestId=request_id, filters=filters)
 
         try:
             locations_raw = self.himed.listar_sedes()
         except Exception as exc:  # noqa: BLE001
             raise map_himed_exception(exc) from exc
 
+        locations_total = len(locations_raw)
         if location_id:
-            locations_raw = [item for item in locations_raw if item.id == location_id]
+            matched_locations = [
+                item
+                for item in locations_raw
+                if _matches_filter(location_id, item.id, item.name)
+            ]
+            if matched_locations:
+                locations_raw = matched_locations
+            else:
+                warnings.append(
+                    {
+                        "scope": "filter",
+                        "filter": "locationId",
+                        "message": "El filtro de sede no coincidió; se devuelve el catálogo completo.",
+                    }
+                )
+        logger.info(
+            "booking_catalog_locations",
+            requestId=request_id,
+            totalLocations=locations_total,
+            locationsAfterFilter=len(locations_raw),
+        )
 
+        # Fase 1: construir árbol sedes -> especialidades -> profesionales
+        tree: list[tuple[Any, list[tuple[Any, list[Any]]]]] = []
+        for location in locations_raw:
+            try:
+                specialties_raw = self.himed.listar_especialidades(location.id)
+            except HiMedOperationFailed as exc:
+                warnings.append(
+                    {
+                        "scope": "specialties",
+                        "locationId": location.id,
+                        "message": exc.message[:200],
+                    }
+                )
+                specialties_raw = []
+            except Exception as exc:  # noqa: BLE001
+                raise map_himed_exception(exc) from exc
+
+            specialty_entries: list[tuple[Any, list[Any]]] = []
+            for specialty in specialties_raw:
+                try:
+                    professionals_raw = self.himed.listar_usuarios(location.id, specialty.id)
+                except HiMedOperationFailed as exc:
+                    warnings.append(
+                        {
+                            "scope": "professionals",
+                            "locationId": location.id,
+                            "specialtyId": specialty.id,
+                            "message": exc.message[:200],
+                        }
+                    )
+                    professionals_raw = []
+                except Exception as exc:  # noqa: BLE001
+                    raise map_himed_exception(exc) from exc
+                specialty_entries.append((specialty, professionals_raw))
+            tree.append((location, specialty_entries))
+
+        specialties_before = sum(len(entries) for _, entries in tree)
+        if specialty_id:
+            matched_any = any(
+                _matches_filter(specialty_id, specialty.id, specialty.description)
+                for _, entries in tree
+                for specialty, _ in entries
+            )
+            if matched_any:
+                tree = [
+                    (location, filtered_entries)
+                    for location, entries in tree
+                    if (
+                        filtered_entries := [
+                            (specialty, professionals)
+                            for specialty, professionals in entries
+                            if _matches_filter(specialty_id, specialty.id, specialty.description)
+                        ]
+                    )
+                ]
+                logger.info(
+                    "booking_catalog_filter_specialty",
+                    requestId=request_id,
+                    filter=filters["specialtyId"],
+                    before=specialties_before,
+                    after=sum(len(entries) for _, entries in tree),
+                )
+            else:
+                warnings.append(
+                    {
+                        "scope": "filter",
+                        "filter": "specialtyId",
+                        "message": "El filtro de especialidad no coincidió; se devuelve el catálogo completo.",
+                    }
+                )
+
+        professionals_before = sum(
+            len(professionals) for _, entries in tree for _, professionals in entries
+        )
+        if professional_id:
+            matched_any = any(
+                _matches_filter(professional_id, professional.id, professional.name)
+                for _, entries in tree
+                for _, professionals in entries
+                for professional in professionals
+            )
+            if matched_any:
+                tree = [
+                    (location, filtered_specialties)
+                    for location, entries in tree
+                    if (
+                        filtered_specialties := [
+                            (specialty, filtered_professionals)
+                            for specialty, professionals in entries
+                            if (
+                                filtered_professionals := [
+                                    professional
+                                    for professional in professionals
+                                    if _matches_filter(
+                                        professional_id, professional.id, professional.name
+                                    )
+                                ]
+                            )
+                        ]
+                    )
+                ]
+                logger.info(
+                    "booking_catalog_filter_professional",
+                    requestId=request_id,
+                    filter=filters["professionalId"],
+                    before=professionals_before,
+                    after=sum(
+                        len(professionals)
+                        for _, entries in tree
+                        for _, professionals in entries
+                    ),
+                )
+            else:
+                warnings.append(
+                    {
+                        "scope": "filter",
+                        "filter": "professionalId",
+                        "message": "El filtro de profesional no coincidió; se devuelve el catálogo completo.",
+                    }
+                )
+
+        # Fase 2: construir salida plana + modalidades/tipos (deduplicados)
         locations_out: list[dict[str, Any]] = []
         specialties_out: list[dict[str, Any]] = []
         professionals_out: list[dict[str, Any]] = []
@@ -118,7 +294,7 @@ class CatalogService:
         seen_modality_keys: set[tuple[str, str, str]] = set()
         seen_type_keys: set[tuple[str, str]] = set()
 
-        for location in locations_raw:
+        for location, specialty_entries in tree:
             locations_out.append(
                 {
                     "locationId": location.id,
@@ -127,25 +303,7 @@ class CatalogService:
                     "mobile": location.mobile,
                 }
             )
-
-            try:
-                specialties_raw = self.himed.listar_especialidades(location.id)
-            except HiMedOperationFailed as exc:
-                warnings.append(
-                    {
-                        "scope": "specialties",
-                        "locationId": location.id,
-                        "message": exc.message[:200],
-                    }
-                )
-                continue
-            except Exception as exc:  # noqa: BLE001
-                raise map_himed_exception(exc) from exc
-
-            if specialty_id:
-                specialties_raw = [item for item in specialties_raw if item.id == specialty_id]
-
-            for specialty in specialties_raw:
+            for specialty, professionals_raw in specialty_entries:
                 specialties_out.append(
                     {
                         "specialtyId": specialty.id,
@@ -153,27 +311,6 @@ class CatalogService:
                         "name": specialty.description,
                     }
                 )
-
-                try:
-                    professionals_raw = self.himed.listar_usuarios(location.id, specialty.id)
-                except HiMedOperationFailed as exc:
-                    warnings.append(
-                        {
-                            "scope": "professionals",
-                            "locationId": location.id,
-                            "specialtyId": specialty.id,
-                            "message": exc.message[:200],
-                        }
-                    )
-                    continue
-                except Exception as exc:  # noqa: BLE001
-                    raise map_himed_exception(exc) from exc
-
-                if professional_id:
-                    professionals_raw = [
-                        item for item in professionals_raw if item.id == professional_id
-                    ]
-
                 for professional in professionals_raw:
                     prof_key = (location.id, specialty.id, professional.id)
                     if prof_key not in seen_professional_keys:
@@ -267,6 +404,7 @@ class CatalogService:
         logger.info(
             "booking_catalog_built",
             requestId=request_id,
+            filters=filters,
             counts=data["counts"],
             warningCount=len(warnings),
         )

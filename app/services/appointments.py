@@ -36,6 +36,7 @@ from app.integrations.himed.types import (
     HiMedUnavailable,
 )
 from app.services.availability import AvailabilityService
+from app.services.booking_profile import resolve_booking_selection
 from app.services.confirmations import (
     OP_CANCEL,
     OP_CREATE,
@@ -320,9 +321,9 @@ class AppointmentService:
         patient_id: str,
         patient_verification_token: str,
         confirmation_token: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
+        location_id: str | None,
+        professional_id: str | None,
+        modality_id: str | None,
         appointment_type_id: str | None,
         date: str,
         start_time: str,
@@ -341,6 +342,18 @@ class AppointmentService:
         existing = self._existing_or_none(session, key)
         if existing is not None:
             return self.operations.handle_existing(existing)
+
+        selection = resolve_booking_selection(
+            self.settings,
+            location_id=location_id,
+            professional_id=professional_id,
+            modality_id=modality_id,
+            appointment_type_id=appointment_type_id,
+        )
+        location_id = str(selection["locationId"])
+        professional_id = str(selection["professionalId"])
+        modality_id = str(selection["modalityId"])
+        appointment_type_id = selection["appointmentTypeId"]
 
         details = create_payload_details(
             location_id=location_id,
@@ -824,9 +837,9 @@ class AppointmentService:
         patient_verification_token: str,
         confirmation_token: str,
         appointment_id: str,
-        location_id: str,
-        professional_id: str,
-        modality_id: str,
+        location_id: str | None,
+        professional_id: str | None,
+        modality_id: str | None,
         appointment_type_id: str | None,
         date: str,
         start_time: str,
@@ -845,6 +858,18 @@ class AppointmentService:
         existing = self._existing_or_none(session, key)
         if existing is not None:
             return self.operations.handle_existing(existing)
+
+        selection = resolve_booking_selection(
+            self.settings,
+            location_id=location_id,
+            professional_id=professional_id,
+            modality_id=modality_id,
+            appointment_type_id=appointment_type_id,
+        )
+        location_id = str(selection["locationId"])
+        professional_id = str(selection["professionalId"])
+        modality_id = str(selection["modalityId"])
+        appointment_type_id = selection["appointmentTypeId"]
 
         details = reschedule_payload_details(
             appointment_id=appointment_id,

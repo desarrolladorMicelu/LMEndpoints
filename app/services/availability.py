@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 from app.core.config import Settings
-from app.core.dates import parse_iso_date, today_local, validate_date_range
-from app.core.errors import AppError, appointment_not_available, invalid_request
+from app.core.dates import parse_iso_date
+from app.core.errors import AppError, appointment_not_available
 from app.core.logging import get_logger
 from app.integrations.himed.types import HiMedClientProtocol
+from app.services.booking_profile import (
+    resolve_availability_dates,
+    resolve_availability_targets,
+)
 from app.services.errors import map_himed_exception
 
 logger = get_logger("services.availability")
@@ -19,31 +21,29 @@ class AvailabilityService:
         self.settings = settings
         self.himed = himed
 
-    def validate_range(self, start_date: str, end_date: str) -> tuple[date, date]:
-        try:
-            start = parse_iso_date(start_date)
-            end = parse_iso_date(end_date)
-            validate_date_range(start, end, max_months=2, today=today_local(self.settings.timezone))
-        except ValueError as exc:
-            raise invalid_request(str(exc)) from exc
-        return start, end
-
     def check_availability(
         self,
         *,
-        professional_id: str,
-        location_id: str,
-        start_date: str,
-        end_date: str,
+        professional_id: str | None = None,
+        location_id: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
         request_id: str | None = None,
     ) -> dict:
-        start, end = self.validate_range(start_date, end_date)
+        resolved_location, resolved_professional = resolve_availability_targets(
+            self.settings, location_id=location_id, professional_id=professional_id
+        )
+        start_iso, end_iso = resolve_availability_dates(
+            self.settings, start_date=start_date, end_date=end_date
+        )
+        start = parse_iso_date(start_iso)
+        end = parse_iso_date(end_iso)
         try:
             slots = self.himed.consultar_disponibilidad(
-                professional_id=professional_id,
-                location_id=location_id,
-                start_date=start.isoformat(),
-                end_date=end.isoformat(),
+                professional_id=resolved_professional,
+                location_id=resolved_location,
+                start_date=start_iso,
+                end_date=end_iso,
             )
         except Exception as exc:  # noqa: BLE001
             raise map_himed_exception(exc) from exc
@@ -63,9 +63,10 @@ class AvailabilityService:
             requestId=request_id,
             slotCount=len(normalized),
             environment=self.settings.himed_env,
+            bookingProfile=self.settings.booking_profile_enabled,
         )
         return {
-            "range": {"startDate": start.isoformat(), "endDate": end.isoformat()},
+            "range": {"startDate": start_iso, "endDate": end_iso},
             "timezone": self.settings.timezone,
             "slots": normalized,
             "count": len(normalized),

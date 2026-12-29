@@ -62,6 +62,21 @@ class Settings(BaseSettings):
     himed_demograficos_in_sandbox_key: str = ""
     himed_demograficos_in_production_key: str = ""
 
+    # --- Perfil fijo de agendamiento (opcional) ---
+    # Si se configura, los 5 IDs son obligatorios y el backend solo agenda
+    # con ese perfil. Los nombres son opcionales (solo para resúmenes).
+    booking_location_id: str = ""
+    booking_specialty_id: str = ""
+    booking_professional_id: str = ""
+    booking_modality_id: str = ""
+    booking_appointment_type_id: str = ""
+    booking_location_name: str = ""
+    booking_specialty_name: str = ""
+    booking_professional_name: str = ""
+    booking_modality_name: str = ""
+    booking_appointment_type_name: str = ""
+    booking_default_days: int = Field(default=14, ge=1, le=60)
+
     # --- GoHighLevel ---
     ghl_base_url: str = "https://services.leadconnectorhq.com"
     ghl_api_version: str = ""
@@ -112,6 +127,23 @@ class Settings(BaseSettings):
     @classmethod
     def _strip_url(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _validate_booking_profile(self) -> Settings:
+        ids = [
+            self.booking_location_id.strip(),
+            self.booking_specialty_id.strip(),
+            self.booking_professional_id.strip(),
+            self.booking_modality_id.strip(),
+            self.booking_appointment_type_id.strip(),
+        ]
+        if any(ids) and not all(ids):
+            raise ValueError(
+                "Configuración parcial de BOOKING_*: define los 5 IDs "
+                "(BOOKING_LOCATION_ID, BOOKING_SPECIALTY_ID, BOOKING_PROFESSIONAL_ID, "
+                "BOOKING_MODALITY_ID, BOOKING_APPOINTMENT_TYPE_ID) o deja todos vacíos."
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_environment(self) -> Settings:
@@ -166,6 +198,31 @@ class Settings(BaseSettings):
         return self
 
     # --- Propiedades derivadas ---
+
+    @property
+    def booking_profile_enabled(self) -> bool:
+        return bool(
+            self.booking_location_id.strip()
+            and self.booking_specialty_id.strip()
+            and self.booking_professional_id.strip()
+            and self.booking_modality_id.strip()
+            and self.booking_appointment_type_id.strip()
+        )
+
+    @property
+    def booking_profile(self) -> dict[str, str]:
+        return {
+            "locationId": self.booking_location_id.strip(),
+            "specialtyId": self.booking_specialty_id.strip(),
+            "professionalId": self.booking_professional_id.strip(),
+            "modalityId": self.booking_modality_id.strip(),
+            "appointmentTypeId": self.booking_appointment_type_id.strip(),
+            "locationName": self.booking_location_name.strip(),
+            "specialtyName": self.booking_specialty_name.strip(),
+            "professionalName": self.booking_professional_name.strip(),
+            "modalityName": self.booking_modality_name.strip(),
+            "appointmentTypeName": self.booking_appointment_type_name.strip(),
+        }
 
     @property
     def docs_enabled(self) -> bool:

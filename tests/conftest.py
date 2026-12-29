@@ -45,7 +45,7 @@ def make_settings(tmp_path, **overrides: Any) -> Settings:
         "enable_docs": False,
     }
     values.update(overrides)
-    return Settings(**values)
+    return Settings(_env_file=None, **values)
 
 
 class Harness:

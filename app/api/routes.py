@@ -101,6 +101,7 @@ def health(request: Request) -> dict[str, Any]:
         "himedEnvironment": settings.himed_env,
         "himedMode": "mock" if container.himed_is_mock else "live",
         "ghlSyncEnabled": settings.ghl_sync_enabled,
+        "bookingProfileEnabled": settings.booking_profile_enabled,
     }
 
 
@@ -315,7 +316,9 @@ def booking_catalog(
     summary="Consultar disponibilidad real en HiMed",
     description=(
         "Acepta fechas YYYY-MM-DD y las convierte a dd/mm/YYYY para HiMed. "
-        "Rango máximo: 2 meses. No se generan horarios ficticios."
+        "Rango máximo: 2 meses. Si el perfil fijo BOOKING_* está configurado, "
+        "professionalId/locationId son opcionales y las fechas omitidas usan los "
+        "próximos BOOKING_DEFAULT_DAYS días (14 por defecto)."
     ),
 )
 def availability(

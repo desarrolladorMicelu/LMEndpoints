@@ -8,6 +8,7 @@ from tests.conftest import PATIENT_ONE, PATIENT_ONE_NAME
 
 def test_full_flow_with_builtin_mock_client(tmp_path):
     settings = Settings(
+        _env_file=None,
         node_env="test",
         himed_mode="mock",
         himed_env="sandbox",
