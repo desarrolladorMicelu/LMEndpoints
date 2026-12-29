@@ -400,24 +400,27 @@ class ConfirmationService:
         if not constant_time_equals(expected_ref, record.patient_reference):
             raise confirmation_required("La confirmación no corresponde a este paciente.")
 
-        expected_hash = compute_payload_hash(
-            self.settings,
-            operation_type=operation_type,
-            patient_id=patient_id,
-            ghl_contact_id=ghl_contact_id,
-            details=details,
-        )
-        if not hmac.compare_digest(expected_hash, record.payload_hash):
-            raise confirmation_required(
-                "La confirmación no coincide con los datos de la operación solicitada."
-            )
-
         if (
             record.ghl_contact_id
             and ghl_contact_id
             and record.ghl_contact_id != ghl_contact_id
         ):
             raise confirmation_required("La confirmación no corresponde a este contacto.")
+
+        # El hash usa el contacto guardado al preparar la confirmación. Así la
+        # ejecución funciona aunque el agente omita ghl_contact_id al ejecutar;
+        # si envía un contacto distinto, el chequeo anterior lo rechaza.
+        expected_hash = compute_payload_hash(
+            self.settings,
+            operation_type=operation_type,
+            patient_id=patient_id,
+            ghl_contact_id=record.ghl_contact_id,
+            details=details,
+        )
+        if not hmac.compare_digest(expected_hash, record.payload_hash):
+            raise confirmation_required(
+                "La confirmación no coincide con los datos de la operación solicitada."
+            )
 
         return record
 

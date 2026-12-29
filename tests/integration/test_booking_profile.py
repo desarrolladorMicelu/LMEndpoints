@@ -292,6 +292,58 @@ def test_without_profile_legacy_required_fields_still_enforced(harness):
     assert confirmation.json()["error"]["code"] == "INVALID_REQUEST"
 
 
+def test_mcp_normalizes_human_date_and_time_formats(harness_factory):
+    h = harness_factory(**BOOKING_OVERRIDES)
+    server = create_mcp_server(h.container)
+
+    def call(name, args=None):
+        return asyncio.run(server.call_tool(name, args or {})).structured_content
+
+    validate = call("validate_patient", {"patient_id": "1000000001"})
+    verify = call(
+        "verify_patient",
+        {
+            "verification_session_id": validate["data"]["verificationSessionId"],
+            "full_name": "PACIENTE DE PRUEBAS UNO",
+        },
+    )
+    token = verify["data"]["patientVerificationToken"]
+
+    availability = call(
+        "check_availability",
+        {"start_date": "11/03/2030", "end_date": "12/03/2030"},
+    )
+    assert availability["success"] is True, availability
+    assert availability["data"]["range"] == {
+        "startDate": "2030-03-11",
+        "endDate": "2030-03-12",
+    }
+
+    confirmation = call(
+        "request_appointment_confirmation",
+        {
+            "patient_id": "1000000001",
+            "patient_verification_token": token,
+            "date": "2030-03-11",
+            "start_time": "8:00 AM",
+        },
+    )
+    assert confirmation["success"] is True, confirmation
+    created = call(
+        "create_appointment",
+        {
+            "patient_id": "1000000001",
+            "patient_verification_token": token,
+            "confirmation_token": confirmation["data"]["confirmationToken"],
+            "date": "2030-03-11",
+            "start_time": "8:00 AM",
+        },
+    )
+    assert created["success"] is True, created
+    appointment_id = created["data"]["appointmentId"]
+    assert h.himed.appointments[appointment_id]["time"] == "08:00:00"
+
+
 def test_mcp_profile_mode_requires_no_catalog_ids(harness_factory):
     h = harness_factory(**BOOKING_OVERRIDES)
     server = create_mcp_server(h.container)

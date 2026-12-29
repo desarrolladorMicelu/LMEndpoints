@@ -168,6 +168,33 @@ def test_confirmation_is_bound_to_exact_payload(harness):
     assert ok.status_code == 200, ok.text
 
 
+def test_confirmation_tolerates_omitted_contact_on_execute(harness):
+    token = harness.get_patient_token(ghl_contact_id=None)
+    confirmation = harness.request_create_confirmation(
+        token, ghl_contact_id=GHl_CONTACT
+    )
+    confirmation_token = confirmation.json()["data"]["confirmationToken"]
+    response = harness.create_appointment(
+        token, confirmation_token, ghl_contact_id=None
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "scheduled"
+
+
+def test_confirmation_rejects_different_contact_on_execute(harness):
+    token = harness.get_patient_token(ghl_contact_id=None)
+    confirmation = harness.request_create_confirmation(
+        token, ghl_contact_id="contact-A"
+    )
+    confirmation_token = confirmation.json()["data"]["confirmationToken"]
+    response = harness.create_appointment(
+        token, confirmation_token, ghl_contact_id="contact-B"
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "CONFIRMATION_REQUIRED"
+    assert "CrearCita" not in harness.himed.call_names()
+
+
 def test_confirmation_expires(harness):
     token = harness.get_patient_token()
     confirmation = harness.request_create_confirmation(token)

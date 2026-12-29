@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from datetime import datetime
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -105,6 +106,7 @@ def _run(request_id: str, fn, *, tool: str) -> dict[str, Any]:
             tool=tool,
             code=exc.code,
             status=exc.http_status,
+            details=exc.details,
             durationMs=round((time.perf_counter() - started) * 1000, 1),
         )
         payload = error_payload(
@@ -123,6 +125,32 @@ def _run(request_id: str, fn, *, tool: str) -> dict[str, Any]:
         )
         payload["requestId"] = request_id
         return payload
+
+
+def _normalize_mcp_date(value: str | None) -> str | None:
+    """Acepta YYYY-MM-DD (preferido) o DD/MM/YYYY y devuelve YYYY-MM-DD."""
+    if value in (None, ""):
+        return None
+    raw = str(value).strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(raw, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return raw
+
+
+def _normalize_mcp_time(value: str | None) -> str | None:
+    """Normaliza horas tipo '8:00 AM', '5:00 PM', '17:00', '17:00:00' a HH:mm:ss."""
+    if value in (None, ""):
+        return None
+    raw = " ".join(str(value).replace(".", "").upper().split())
+    for fmt in ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M:%S %p"):
+        try:
+            return datetime.strptime(raw, fmt).time().strftime("%H:%M:%S")
+        except ValueError:
+            continue
+    return raw
 
 
 def _apply_profile_overrides(
@@ -335,8 +363,8 @@ def create_mcp_server(container: Container) -> MCPServer:
             data = container.availability.check_availability(
                 professional_id=prof,
                 location_id=loc,
-                start_date=start_date or None,
-                end_date=end_date or None,
+                start_date=_normalize_mcp_date(start_date),
+                end_date=_normalize_mcp_date(end_date),
                 request_id=rid,
             )
             return data, "Disponibilidad consultada correctamente."
@@ -381,8 +409,8 @@ def create_mcp_server(container: Container) -> MCPServer:
                 professionalId=overrides["professional_id"],
                 modalityId=overrides["modality_id"],
                 appointmentTypeId=overrides["appointment_type_id"],
-                date=date,
-                startTime=start_time,
+                date=_normalize_mcp_date(date),
+                startTime=_normalize_mcp_time(start_time),
                 ghlContactId=ghl_contact_id,
             )
             with container.new_session() as session:
@@ -442,8 +470,8 @@ def create_mcp_server(container: Container) -> MCPServer:
                 professionalId=overrides["professional_id"],
                 modalityId=overrides["modality_id"],
                 appointmentTypeId=overrides["appointment_type_id"],
-                date=date,
-                startTime=start_time,
+                date=_normalize_mcp_date(date),
+                startTime=_normalize_mcp_time(start_time),
                 ghlContactId=ghl_contact_id,
                 idempotencyKey=idempotency_key,
             )
@@ -608,8 +636,8 @@ def create_mcp_server(container: Container) -> MCPServer:
                 professionalId=overrides["professional_id"],
                 modalityId=overrides["modality_id"],
                 appointmentTypeId=overrides["appointment_type_id"],
-                date=date,
-                startTime=start_time,
+                date=_normalize_mcp_date(date),
+                startTime=_normalize_mcp_time(start_time),
                 ghlContactId=ghl_contact_id,
             )
             with container.new_session() as session:
@@ -672,8 +700,8 @@ def create_mcp_server(container: Container) -> MCPServer:
                 professionalId=overrides["professional_id"],
                 modalityId=overrides["modality_id"],
                 appointmentTypeId=overrides["appointment_type_id"],
-                date=date,
-                startTime=start_time,
+                date=_normalize_mcp_date(date),
+                startTime=_normalize_mcp_time(start_time),
                 ghlContactId=ghl_contact_id,
                 idempotencyKey=idempotency_key,
             )
