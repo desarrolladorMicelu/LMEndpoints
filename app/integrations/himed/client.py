@@ -449,6 +449,13 @@ class HiMedHttpClient:
             payload["idPaciente"] = str(patient_id)
 
         _status, data = self._post("consultarDisponibilidad", payload, is_read=True)
+        # HiMed responde HTTP 200 con success=true y horario=false cuando no hay
+        # programación en el rango: es disponibilidad vacía, no un error.
+        if isinstance(data, dict):
+            message = str(data.get("mensaje") or data.get("message") or "").lower()
+            if data.get("horario") is False or "sin disponibilidad" in message:
+                logger.info("himed_availability_empty", requestId=None)
+                return []
         items = self._extract_list("consultarDisponibilidad", data)
         slots: list[AvailabilitySlot] = []
         seen: set[tuple[str, str]] = set()

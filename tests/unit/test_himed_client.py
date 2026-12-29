@@ -240,6 +240,23 @@ def test_consultar_disponibilidad_parses_sandbox_day_format_and_single_day_range
     ]
 
 
+def test_consultar_disponibilidad_no_schedule_returns_empty_list():
+    def responder(_request, _body):
+        return httpx.Response(
+            200,
+            json={"success": True, "horario": False, "mensaje": "sin disponibilidad de horario"},
+        )
+
+    client = make_client(make_live_settings(), capture([], responder))
+    slots = client.consultar_disponibilidad(
+        professional_id="22222222",
+        location_id="1",
+        start_date="2027-01-04",
+        end_date="2027-01-04",
+    )
+    assert slots == []
+
+
 def test_consultar_disponibilidad_parses_texto_format_with_duraccion_typo():
     requests = []
 
