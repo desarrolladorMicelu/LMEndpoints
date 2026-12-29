@@ -253,7 +253,18 @@ class ConfirmationService:
             details=details,
             summary=summary,
         )
-        logger.info("confirmation_issued", requestId=request_id, operation=OP_CREATE)
+        logger.info(
+            "confirmation_issued",
+            requestId=request_id,
+            operation=OP_CREATE,
+            date=date,
+            startTime=start_time,
+            summary=summary,
+            locationId=resolved_location,
+            professionalId=resolved_professional,
+            modalityId=resolved_modality,
+            appointmentTypeId=resolved_type,
+        )
         return data
 
     def create_cancel_confirmation(
@@ -360,7 +371,18 @@ class ConfirmationService:
             details=details,
             summary=summary,
         )
-        logger.info("confirmation_issued", requestId=request_id, operation=OP_RESCHEDULE)
+        logger.info(
+            "confirmation_issued",
+            requestId=request_id,
+            operation=OP_RESCHEDULE,
+            date=date,
+            startTime=start_time,
+            summary=summary,
+            locationId=resolved_location,
+            professionalId=resolved_professional,
+            modalityId=resolved_modality,
+            appointmentTypeId=resolved_type,
+        )
         return data
 
     # --- Validación / consumo ---
