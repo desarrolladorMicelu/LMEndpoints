@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import timedelta
 from typing import Any
 
@@ -61,6 +62,13 @@ def _same_id(left: str | None, right: str | None) -> bool:
     if left is None or right is None:
         return False
     return str(left).strip().upper() == str(right).strip().upper()
+
+
+def _normalize_text(value: Any) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    ascii_text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in ascii_text.lower())
+    return " ".join(cleaned.split())
 
 
 def _serialize_appointment(appt: Appointment) -> dict[str, Any]:
@@ -289,7 +297,13 @@ class AppointmentService:
                     appointmentId=appt.id,
                 )
                 continue
-            safe.append(_serialize_appointment(appt))
+            existing_reference = self._get_reference(session, appt.id)
+            item = _serialize_appointment(appt)
+            if self.settings.booking_profile_enabled:
+                item["matchesBookingProfile"] = self._matches_booking_profile(
+                    appt, existing_reference
+                )
+            safe.append(item)
             if appt.date and appt.time:
                 self._upsert_reference(
                     session,
@@ -310,6 +324,41 @@ class AppointmentService:
             {"appointments": safe, "count": len(safe)},
             "Citas del paciente consultadas correctamente.",
         )
+
+    def _matches_booking_profile(
+        self, appt: Appointment, reference: AppointmentReference | None
+    ) -> bool | None:
+        profile = self.settings.booking_profile
+        professional_ok: bool | None
+        professional_id = appt.professional_id or (
+            reference.professional_id if reference else None
+        )
+        if professional_id:
+            professional_ok = str(professional_id).strip() == profile["professionalId"]
+        elif appt.professional and profile["professionalName"]:
+            professional_ok = _normalize_text(appt.professional) == _normalize_text(
+                profile["professionalName"]
+            )
+        else:
+            professional_ok = None
+        if professional_ok is False:
+            return False
+
+        modality_id = reference.modality_id if reference else None
+        if modality_id:
+            if str(modality_id).strip() != profile["modalityId"]:
+                return False
+        elif appt.modality and profile["modalityName"]:
+            if _normalize_text(appt.modality) != _normalize_text(profile["modalityName"]):
+                return False
+
+        if reference and reference.appointment_type_id:
+            if str(reference.appointment_type_id).strip() != profile["appointmentTypeId"]:
+                return False
+
+        if professional_ok is None:
+            return None
+        return True
 
     # --- Crear cita ---
 

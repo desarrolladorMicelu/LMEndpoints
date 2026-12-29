@@ -322,6 +322,7 @@ class FakeHiMedClient:
                         office="Consultorio Ficticio",
                         recommendation=None,
                         patient_id=appt["patient_id"],
+                        professional_id=appt.get("professional_id"),
                     )
                 )
             return result

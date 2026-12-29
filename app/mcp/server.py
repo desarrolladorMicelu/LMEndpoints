@@ -467,7 +467,11 @@ def create_mcp_server(container: Container) -> MCPServer:
 
     @server.tool(
         name="list_appointments",
-        description="Lista las citas activas del paciente autenticado (puede tener varias).",
+        description=(
+            "Lista las citas activas del paciente autenticado (puede tener varias). "
+            "Con perfil fijo, cada cita incluye matchesBookingProfile (true/false/null) "
+            "para saber si corresponde al perfil autorizado."
+        ),
     )
     def list_appointments(
         patient_id: str,

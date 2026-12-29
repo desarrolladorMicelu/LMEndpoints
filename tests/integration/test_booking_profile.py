@@ -153,6 +153,49 @@ def test_confirmation_and_create_use_profile_defaults(harness_factory):
     assert stored["appointment_type_id"] == "1"
 
 
+def test_list_appointments_includes_matches_booking_profile(harness_factory):
+    h = harness_factory(**BOOKING_OVERRIDES)
+    token = h.get_patient_token()
+    conf = h.client.post(
+        "/api/v1/confirmations/appointment-create",
+        json={
+            "patientId": "1000000001",
+            "patientVerificationToken": token,
+            "date": FUTURE_DATE,
+            "startTime": SLOT_1,
+        },
+        headers=h.headers,
+    )
+    created = h.client.post(
+        "/api/v1/appointments/create",
+        json={
+            "patientId": "1000000001",
+            "patientVerificationToken": token,
+            "confirmationToken": conf.json()["data"]["confirmationToken"],
+            "date": FUTURE_DATE,
+            "startTime": SLOT_1,
+        },
+        headers=h.headers,
+    )
+    assert created.status_code == 200, created.text
+    own_id = created.json()["data"]["appointmentId"]
+    other_id = h.himed.seed_appointment(
+        patient_id="1000000001",
+        appointment_date="2030-03-13",
+        start_time="10:00:00",
+        professional_id="2000000002",
+    )
+    listed = h.client.post(
+        "/api/v1/appointments/list",
+        json={"patientId": "1000000001", "patientVerificationToken": token},
+        headers=h.headers,
+    )
+    assert listed.status_code == 200, listed.text
+    by_id = {a["appointmentId"]: a for a in listed.json()["data"]["appointments"]}
+    assert by_id[own_id]["matchesBookingProfile"] is True
+    assert by_id[other_id]["matchesBookingProfile"] is False
+
+
 def test_reschedule_uses_profile_defaults(harness_factory):
     h = harness_factory(**BOOKING_OVERRIDES)
     token = h.get_patient_token()

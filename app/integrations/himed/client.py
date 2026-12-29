@@ -634,6 +634,7 @@ class HiMedHttpClient:
                     appointment_time = None
 
             professional: str | None = None
+            professional_id: str | None = None
             specialty: str | None = None
             office: str | None = None
             has_typed_levels = any(
@@ -651,6 +652,9 @@ class HiMedHttpClient:
                     name = str(element_name).strip()
                     if element_type in {"usuario", "profesional"} and professional is None:
                         professional = name
+                        raw_level_id = item.get(f"nivel{i}")
+                        if raw_level_id not in (None, "", 0, "0"):
+                            professional_id = str(raw_level_id).strip()
                     elif element_type in {"especialidad"} and specialty is None:
                         specialty = name
                     elif (
@@ -682,6 +686,7 @@ class HiMedHttpClient:
                         else None
                     ),
                     patient_id=str(item.get("idPaciente")) if item.get("idPaciente") is not None else None,
+                    professional_id=professional_id,
                 )
             )
         return appointments

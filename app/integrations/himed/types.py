@@ -69,6 +69,7 @@ class Appointment:
     office: str | None = None
     recommendation: str | None = None
     patient_id: str | None = None  # uso interno; no se expone en respuestas
+    professional_id: str | None = None  # uso interno; no se expone en respuestas
 
 
 @dataclass(frozen=True)

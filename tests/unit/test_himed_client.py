@@ -510,6 +510,7 @@ def test_citas_paciente_typed_levels_used_by_sandbox():
     assert appt.time == "07:00:00"
     assert appt.status == "scheduled"
     assert appt.professional == "Usuario Pruebas API"
+    assert appt.professional_id == "22222222"
     assert appt.specialty is None
     assert appt.office is None
     assert appt.location == "Poblado"
