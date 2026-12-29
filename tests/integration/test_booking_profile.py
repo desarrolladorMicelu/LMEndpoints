@@ -271,18 +271,33 @@ def test_mcp_profile_mode_requires_no_catalog_ids(harness_factory):
     assert availability["data"]["range"]["startDate"] == today.isoformat()
     assert availability["data"]["range"]["endDate"] == (today + timedelta(days=13)).isoformat()
 
-    wrong = call(
+    # En MCP, si GHL envía IDs viejos/incorrectos con el perfil activo, se ignoran
+    # y se usa el perfil autorizado (no rompe por caché vieja del esquema).
+    stale_args = call(
         "check_availability",
-        {"professional_id": "2000000002"},
+        {
+            "professional_id": "1152442529",
+            "location_id": "2",
+            "start_date": FUTURE_DATE,
+            "end_date": FUTURE_DATE_2,
+        },
     )
-    assert wrong["success"] is False
-    assert wrong["error"]["code"] == "BOOKING_PROFILE_NOT_ALLOWED"
+    assert stale_args["success"] is True, stale_args
+    assert stale_args["data"]["count"] > 0
+    assert stale_args["data"]["range"] == {
+        "startDate": FUTURE_DATE,
+        "endDate": FUTURE_DATE_2,
+    }
 
     confirmation = call(
         "request_appointment_confirmation",
         {
             "patient_id": "1000000001",
             "patient_verification_token": token,
+            "location_id": "2",
+            "professional_id": "2000000002",
+            "modality_id": "2",
+            "appointment_type_id": "2",
             "date": FUTURE_DATE,
             "start_time": SLOT_1,
         },

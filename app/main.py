@@ -246,6 +246,11 @@ class CompositeApp:
                     if auth.lower().startswith("bearer "):
                         api_key = auth[7:].strip()
                 if not api_key_is_valid(api_key, self.container.settings):
+                    logger.warning(
+                        "mcp_http_unauthorized",
+                        method=scope.get("method"),
+                        path=path,
+                    )
                     rid = str(uuid.uuid4())
                     response = _json_error(
                         code="UNAUTHORIZED",
@@ -255,6 +260,11 @@ class CompositeApp:
                     )
                     await response(scope, receive, send)
                     return
+                logger.info(
+                    "mcp_http_request",
+                    method=scope.get("method"),
+                    path=path,
+                )
             if path == self.mcp_path + "/":
                 scope = dict(scope)
                 scope["path"] = self.mcp_path
